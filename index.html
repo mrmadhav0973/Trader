@@ -4911,7 +4911,9 @@
     // =========================================================================
     let isAiDeskDrawerOpen = true;
     let aiChatHistory = [];
-    let isAiAuditLoading = false;
+    let lastAiChatContextKey = '';
+    let aiAuditSeq = 0;
+    let aiAuditAbortController = null;
 
     function toggleAiDeskDrawer() {
       isAiDeskDrawerOpen = !isAiDeskDrawerOpen;
@@ -4926,8 +4928,24 @@
     }
 
     async function loadAiAudit(forceRefresh = false) {
-      if (isAiAuditLoading) return;
-      isAiAuditLoading = true;
+      const seq = ++aiAuditSeq;
+      if (aiAuditAbortController) {
+        try { aiAuditAbortController.abort(); } catch (e) {}
+      }
+      aiAuditAbortController = new AbortController();
+      const signal = aiAuditAbortController.signal;
+
+      const sym = currentSymbol || 'TATAPOWER.NS';
+      const tf = currentTimeframe || '1d';
+      const ctxKey = `${sym}|${tf}`;
+      if (lastAiChatContextKey && lastAiChatContextKey !== ctxKey) {
+        aiChatHistory = [];
+        const stream = document.getElementById('aiChatStream');
+        if (stream) {
+          stream.innerHTML = `<div class="ai-msg ai-msg-veteran"><strong>Desk Head:</strong> Switched live desk telemetry to <strong>${escapeHtml(sym)} (${escapeHtml(tf.toUpperCase())})</strong>. Ask me about structure, traps, or execution levels.</div>`;
+        }
+      }
+      lastAiChatContextKey = ctxKey;
 
       const badge = document.getElementById('aiDeskVerdictBadge');
       const score = document.getElementById('aiDeskConvictionScore');
@@ -4944,15 +4962,15 @@
         badge.className = 'ai-verdict-badge ai-verdict-caution';
         badge.textContent = '🟡 CONSULTING DESK...';
       }
-      if (headline) headline.textContent = 'Consulting 20-Year Veteran Desk Head via Groq 120B...';
+      if (headline) headline.textContent = `Auditing ${sym} (${tf.toUpperCase()}) order flow, traps & execution plan...`;
 
       try {
-        const sym = currentSymbol || 'TATAPOWER.NS';
-        const tf = currentTimeframe || '1d';
         const url = `/api/ai/audit?symbol=${encodeURIComponent(sym)}&timeframe=${encodeURIComponent(tf)}&force_refresh=${forceRefresh}`;
-        const res = await fetch(url);
+        const res = await fetch(url, { signal });
+        if (seq !== aiAuditSeq) return;
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
+        if (seq !== aiAuditSeq) return;
 
         if (data.error) {
           if (headline) headline.textContent = `⚠️ Desk review notice: ${data.error}`;
@@ -4976,7 +4994,7 @@
 
         // 2. Conviction Score
         if (score) {
-          score.textContent = `${data.conviction_score || 60}% Conviction`;
+          score.textContent = `${data.conviction_score ?? 65}% Conviction`;
         }
 
         // 3. Model Badge
@@ -5008,10 +5026,10 @@
         if (riskRule) riskRule.textContent = exec.risk_rule || '--';
 
       } catch (err) {
+        if (err && err.name === 'AbortError') return;
+        if (seq !== aiAuditSeq) return;
         console.warn('AI Audit failed:', err);
-        if (headline) headline.textContent = 'Desk audit temporarily in standby. Check network connection.';
-      } finally {
-        isAiAuditLoading = false;
+        if (headline) headline.textContent = 'Desk audit temporarily in standby. Click Audit Trade to retry.';
       }
     }
 

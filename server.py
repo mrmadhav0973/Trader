@@ -844,23 +844,25 @@ def get_ai_audit(
             if (now - cached_ts) < 180.0:
                 return cached_data
 
-    # Obtain current analysis
+    # Obtain current analysis (using correct 'confluence' key + full AI Chart Brain context)
     analysis = get_analysis(sym, timeframe=tf, capital=5000.0, risk_pct=0.02)
     if "error" in analysis:
         return {"error": analysis["error"]}
 
     curr_p = float(analysis.get("current_price", 0.0))
-    confluence = analysis.get("master_confluence", {})
+    confluence = analysis.get("confluence", {})
 
     audit_result = audit_market_setup(
         symbol=sym,
         timeframe=tf,
         current_price=curr_p,
-        confluence=confluence
+        confluence=confluence,
+        analysis_context=analysis
     )
 
-    with _AI_AUDIT_LOCK:
-        _AI_AUDIT_CACHE[cache_key] = (audit_result, now)
+    if audit_result.get("model_used") != "Fallback Heuristic Desk":
+        with _AI_AUDIT_LOCK:
+            _AI_AUDIT_CACHE[cache_key] = (audit_result, now)
 
     return audit_result
 
@@ -869,7 +871,7 @@ def get_ai_audit(
 def post_ai_ask(req: AskVeteranRequest):
     """
     Interactive consultation with the 20-Year Institutional Veteran AI Desk.
-    Provides instant, tactical hedge-fund answers grounded in live market structure and confluences.
+    Provides instant, tactical hedge-fund answers grounded in live market structure, chart zones, and confluences.
     """
     sym = normalize_symbol(req.symbol)
     tf = req.timeframe.lower()
@@ -879,7 +881,7 @@ def post_ai_ask(req: AskVeteranRequest):
         return {"error": analysis["error"], "answer": "Unable to load market data for this asset."}
 
     curr_p = float(analysis.get("current_price", 0.0))
-    confluence = analysis.get("master_confluence", {})
+    confluence = analysis.get("confluence", {})
 
     answer = ask_veteran_question(
         symbol=sym,
@@ -887,7 +889,8 @@ def post_ai_ask(req: AskVeteranRequest):
         current_price=curr_p,
         confluence=confluence,
         user_question=req.question,
-        chat_history=req.history
+        chat_history=req.history,
+        analysis_context=analysis
     )
 
     return {
@@ -920,12 +923,15 @@ def post_reanalyze_chart(
         force_refresh=True
     )
 
-    # Invalidate cache so fresh markups are returned immediately
+    # Invalidate both chart and Veteran AI audit caches so desk + chart stay synchronized
     cache_key = (sym, tf)
     if cache_key in _ANALYSIS_CACHE:
         del _ANALYSIS_CACHE[cache_key]
     if (symbol.strip().upper(), tf) in _ANALYSIS_CACHE:
         del _ANALYSIS_CACHE[(symbol.strip().upper(), tf)]
+    with _AI_AUDIT_LOCK:
+        _AI_AUDIT_CACHE.pop(cache_key, None)
+        _AI_AUDIT_CACHE.pop((symbol.strip().upper(), tf), None)
 
     return ai_chart
 
