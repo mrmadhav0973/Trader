@@ -11,27 +11,28 @@ ARTIFACT_DIR = r"C:\Users\HP\.gemini\antigravity\brain\f4297fde-8f77-4c02-ac0c-b
 CHART_SCREENSHOT_PATH = os.path.join(ARTIFACT_DIR, "ai_chart_analysis_verified.png")
 
 async def run_vision_test():
-    print("Starting Playwright AI Chart Canvas Verification...")
+    print("Starting Playwright Human-Grade AI Chart Vision Verification...")
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=True)
         context = await browser.new_context(viewport={"width": 1440, "height": 1080})
         page = await context.new_page()
 
-        print("Navigating to http://localhost:8000/ ...")
-        await page.goto("http://localhost:8000/", wait_until="networkidle", timeout=60000)
+        # Retry connect briefly in case uvicorn is still binding port 8000
+        for attempt in range(10):
+            try:
+                await page.goto("http://localhost:8000/", wait_until="networkidle", timeout=60000)
+                break
+            except Exception:
+                if attempt == 9:
+                    raise
+                await asyncio.sleep(1)
 
-        # Wait for chart canvas wrapper
-        print("Waiting for #chartCanvasWrapper...")
         chart_wrapper = await page.wait_for_selector("#chartCanvasWrapper", timeout=30000)
         await page.wait_for_selector("#aiChartFloatingHud", timeout=30000)
-
-        # Scroll into view
         await chart_wrapper.scroll_into_view_if_needed()
 
-        # Wait for #chartLoader to be hidden (meaning /api/analyze completed and rendered)
-        print("Waiting for chart data and Groq AI analysis to load (#chartLoader hidden)...")
+        print("Waiting for chart data and full-chart AI analysis (#chartLoader hidden)...")
         await page.wait_for_selector("#chartLoader", state="hidden", timeout=60000)
-        print("Chart data loaded! Waiting 3s for canvas overlays to paint...")
         await asyncio.sleep(3)
 
         hud_title = await page.inner_text("#aiHudTitle")
@@ -41,13 +42,34 @@ async def run_vision_test():
         print(f"HUD Subtitle: {hud_sub.encode('ascii', 'replace').decode()}")
         print(f"HUD Elements: {hud_elements.encode('ascii', 'replace').decode()}")
 
-        # Capture element screenshot of the full chart with AI HUD and overlays
+        # Inspect AI human directives & toolbar sync
+        btn_emas = await page.inner_text("#btnToggleEmas")
+        btn_vwap = await page.inner_text("#btnToggleVwap")
+        btn_struct = await page.inner_text("#btnToggleStructure")
+        btn_chan = await page.inner_text("#btnToggleChannel")
+        btn_fib = await page.inner_text("#btnToggleFib")
+        btn_fvg = await page.inner_text("#btnToggleFvg")
+        print(f"Toolbar Sync -> EMAs: {btn_emas} | VWAP: {btn_vwap} | Structure: {btn_struct} | Channel: {btn_chan} | Fib: {btn_fib} | FVG: {btn_fvg}".encode("ascii", "replace").decode())
+
+        ai_meta = await page.evaluate("""() => {
+            const d = window.currentData || {};
+            return {
+                total_bars: d.ai_chart_analysis ? d.ai_chart_analysis.total_bars_inspected : null,
+                entry_status: d.entry_status,
+                focus_windows: (d.chart_focus_regions && d.chart_focus_regions.analyzed_windows) ? d.chart_focus_regions.analyzed_windows.length : 0,
+                wait_plan: d.wait_retest_plan,
+                zones_count: (d.sr_zones || []).length,
+                zones_localized: (d.sr_zones || []).every(z => !!z.start_time)
+            };
+        }""")
+        print(f"AI Metadata Check: {ai_meta}")
+
         os.makedirs(ARTIFACT_DIR, exist_ok=True)
         await chart_wrapper.screenshot(path=CHART_SCREENSHOT_PATH)
         print(f"OK: Chart element screenshot captured: {CHART_SCREENSHOT_PATH}")
 
         await browser.close()
-        print("Chart Vision Verification complete!")
+        print("Human-Grade AI Chart Vision Verification complete!")
 
 if __name__ == "__main__":
     asyncio.run(run_vision_test())

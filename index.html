@@ -3120,6 +3120,53 @@
       renderZonesOverlay();
     }
 
+    function setToolbarToggleState(btnId, labelPrefix, isOn) {
+      const btn = document.getElementById(btnId);
+      if (!btn) return;
+      btn.textContent = `${labelPrefix}: ${isOn ? 'ON' : 'OFF'}`;
+      btn.classList.toggle('active', isOn);
+      btn.classList.toggle('off', !isOn);
+    }
+
+    function applyAiIndicatorDirectives(data) {
+      if (!showAiBrain || !data) return;
+      const dir = data.indicator_directives || (data.ai_chart_analysis ? data.ai_chart_analysis.indicator_directives : null);
+      if (dir) {
+        if (typeof dir.show_emas === 'boolean') {
+          showEmas = dir.show_emas;
+          setToolbarToggleState('btnToggleEmas', '📈 EMAs', showEmas);
+          if (tvEma20Series) tvEma20Series.applyOptions({ visible: showEmas });
+          if (tvEma50Series) tvEma50Series.applyOptions({ visible: showEmas });
+          if (tvEma200Series) tvEma200Series.applyOptions({ visible: showEmas });
+        }
+        if (typeof dir.show_vwap === 'boolean') {
+          showVwap = dir.show_vwap;
+          setToolbarToggleState('btnToggleVwap', '⚡ VWAP', showVwap);
+          if (tvVwapSeries) tvVwapSeries.applyOptions({ visible: showVwap });
+        }
+        if (typeof dir.show_structure_pivots === 'boolean') {
+          showStructure = dir.show_structure_pivots;
+          setToolbarToggleState('btnToggleStructure', '🏷️ Structure', showStructure);
+        }
+        if (typeof dir.show_candle_markers === 'boolean') {
+          showSignals = dir.show_candle_markers;
+          setToolbarToggleState('btnToggleSignals', '🏷️ Signals', showSignals);
+        }
+      }
+      // Sync overlay buttons with what the AI actually curated for this chart
+      const hasChannel = !!(data.parallel_channel && data.parallel_channel.active);
+      showChannel = hasChannel;
+      setToolbarToggleState('btnToggleChannel', '📐 Channel', showChannel);
+
+      const hasFvg = !!(data.fvgs && data.fvgs.length > 0);
+      showFvg = hasFvg;
+      setToolbarToggleState('btnToggleFvg', '🧬 FVG', showFvg);
+
+      const hasFib = !!(data.fib_golden_pocket && data.fib_golden_pocket.active);
+      showFib = hasFib;
+      setToolbarToggleState('btnToggleFib', '🎯 Fib OTE', showFib);
+    }
+
     function updateAiChartHud(data) {
       const titleEl = document.getElementById('aiHudTitle');
       const subEl = document.getElementById('aiHudSub');
@@ -3129,20 +3176,32 @@
       const ai = (data && data.ai_chart_analysis) ? data.ai_chart_analysis : null;
       if (!ai) {
         titleEl.textContent = '🧠 AI Brain: Active';
-        if (subEl) subEl.textContent = 'Directly analyzing candlestick sequences & liquidity blocks...';
+        if (subEl) subEl.textContent = 'Directly analyzing complete chart & waiting for candle confirmation...';
         if (elemEl) elemEl.style.display = 'none';
         return;
       }
 
       const act = ai.action || (data.confluence ? data.confluence.action : 'ANALYZING');
-      const score = ai.confluence_score || (data.confluence ? data.confluence.accuracy_score : 90);
+      const status = (data.entry_status || ai.entry_status || 'WAIT_FOR_RETEST_AND_CANDLE');
+      const score = ai.confluence_score || (data.confluence ? data.confluence.accuracy_score : 75);
       const setup = ai.setup_title || 'Institutional Strategy';
-      const trap = ai.trapped_retail || 'Scanning stops';
+      const waitPlan = data.wait_retest_plan || ai.wait_retest_plan || {};
+      const focusReg = data.chart_focus_regions || ai.chart_focus_regions || {};
+
+      const statusBadge = status === 'CONFIRMED_TRIGGER'
+        ? `<span style="background:rgba(16,185,129,0.22);color:#34D399;border:1px solid #10B981;padding:1px 6px;border-radius:10px;font-size:9px;margin-left:4px;">✅ CONFIRMED CANDLE</span>`
+        : `<span style="background:rgba(245,158,11,0.22);color:#FCD34D;border:1px solid #F59E0B;padding:1px 6px;border-radius:10px;font-size:9px;margin-left:4px;">⏳ WAIT RETEST + CANDLE</span>`;
 
       const actColor = act.includes('BUY') ? 'var(--color-bull)' : (act.includes('SELL') ? 'var(--color-bear)' : 'var(--color-accent-amber)');
-      titleEl.innerHTML = `🧠 AI Brain: <strong style="color: ${actColor}">${act} (${score}%)</strong> • ${escapeHtml(setup)}`;
+      titleEl.innerHTML = `🧠 AI Brain: <strong style="color: ${actColor}">${escapeHtml(act)} (${score}%)</strong>${statusBadge} • ${escapeHtml(setup)}`;
+
       if (subEl) {
-        subEl.textContent = `Regime: ${ai.regime || 'Institutional Flow'} • Trap: ${trap}`;
+        const focusText = focusReg.summary ? `Focus: ${focusReg.summary}` : `Regime: ${ai.regime || 'Market Structure'}`;
+        const candleWait = waitPlan.required_candle_confirmation
+          ? `Trigger Needed: ${waitPlan.required_candle_confirmation}`
+          : (ai.trapped_retail || '');
+        subEl.textContent = `${focusText}${candleWait ? ' • ' + candleWait : ''}`;
+        subEl.title = subEl.textContent;
       }
 
       const rationale = (data && data.selected_elements_rationale)
@@ -3156,7 +3215,7 @@
         elemEl.style.display = 'block';
         let elText = `🎯 <strong>AI Elements Plan:</strong> ${escapeHtml(rationale)}`;
         if (suppressed) {
-          elText += ` <span style="color:#94A3B8;">(Suppressed as Noise: ${escapeHtml(suppressed)})</span>`;
+          elText += ` <span style="color:#94A3B8;">(Suppressed: ${escapeHtml(suppressed)})</span>`;
         }
         elemEl.innerHTML = elText;
         elemEl.title = rationale + (suppressed ? ` | Suppressed: ${suppressed}` : '');
@@ -3380,94 +3439,160 @@
         return null;
       }
 
-      // 1. Sleek Institutional Support & Resistance Thick Line Zones
+      // 0. AI Complete-Chart Focus Windows (Which parts of complete chart the AI chose to analyze)
+      const focusReg = (currentData && currentData.chart_focus_regions)
+        ? currentData.chart_focus_regions
+        : (currentData && currentData.ai_chart_analysis ? currentData.ai_chart_analysis.chart_focus_regions : null);
+
+      if (showAiBrain && focusReg && Array.isArray(focusReg.analyzed_windows)) {
+        focusReg.analyzed_windows.forEach((win, wIdx) => {
+          if (!win || !win.start_time || !win.end_time) return;
+          const wx1 = getXForTime(win.start_time);
+          const wx2 = getXForTime(win.end_time);
+          if (wx1 === null || wx2 === null || wx2 <= wx1) return;
+
+          const startX = Math.max(0, wx1);
+          const endX = Math.min(chartPlotWidth, wx2 + 12);
+          const isPrimary = (win.relevance === 'PRIMARY_EXECUTION_WINDOW');
+
+          ctx.save();
+          // Soft vertical focus highlight shading on the analyzed section of chart
+          ctx.fillStyle = isPrimary ? 'rgba(139, 92, 246, 0.045)' : 'rgba(56, 189, 248, 0.035)';
+          ctx.fillRect(startX, 0, Math.max(10, endX - startX), height);
+
+          // Left & right dashed bracket walls
+          ctx.strokeStyle = isPrimary ? 'rgba(167, 139, 250, 0.35)' : 'rgba(56, 189, 248, 0.30)';
+          ctx.lineWidth = 1;
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          ctx.moveTo(startX, 42);
+          ctx.lineTo(startX, height - 20);
+          ctx.stroke();
+
+          // Focus Window Header Pill near bottom-top margin (clear of toolbar/HUD)
+          const wLbl = `🔍 ${isPrimary ? 'AI ACTIVE WINDOW' : 'MACRO ANCHOR'}: ${win.name || 'Analyzed Structure'}`;
+          ctx.font = 'bold 8.5px "JetBrains Mono", monospace';
+          const wTw = ctx.measureText(wLbl).width;
+          const bX = Math.max(10, Math.min(startX + 6, chartPlotWidth - wTw - 20));
+          const bY = height - 42 - (wIdx * 18);
+          ctx.setLineDash([]);
+          ctx.fillStyle = isPrimary ? 'rgba(46, 16, 101, 0.85)' : 'rgba(15, 23, 42, 0.85)';
+          ctx.fillRect(bX, bY, wTw + 10, 14);
+          ctx.strokeStyle = isPrimary ? 'rgba(167, 139, 250, 0.65)' : 'rgba(56, 189, 248, 0.55)';
+          ctx.strokeRect(bX, bY, wTw + 10, 14);
+          ctx.fillStyle = isPrimary ? '#E9D5FF' : '#BAE6FD';
+          ctx.fillText(wLbl, bX + 5, bY + 10);
+          ctx.restore();
+        });
+      }
+
+      // 1. Institutional Support & Resistance Origin Blocks (Localized from Origin Candle, NOT full-year stripes)
       const rawZones = (currentData && currentData.sr_zones && currentData.sr_zones.length > 0)
         ? currentData.sr_zones
         : (currentConfluence && currentConfluence.all_sr_zones ? currentConfluence.all_sr_zones : []);
 
       if (showZones && rawZones && rawZones.length > 0) {
-        // Render up to 8 key institutional levels across full chart (Range Peaks, Base Demands, S-R Flips, Tested Zones)
-        const zonesToRender = rawZones.slice(0, 8);
+        const zonesToRender = rawZones.slice(0, 6);
 
         zonesToRender.forEach(z => {
           if (!z || isNaN(z.mid_price)) return;
 
           const isDemand = (z.type === 'support' || z.type === 'DEMAND');
           const isFlip = !!(z.is_flip || z.is_sr_flip);
-          const isMajor = (z.strength === 'MAJOR');
+          const isMajor = (z.strength === 'MAJOR' || z.is_major);
           const isAiZone = !!(z.is_ai_zone);
 
-          // Respect AI Brain toggle
           if (!showAiBrain && isAiZone) return;
 
+          const yMin = !isNaN(z.min_price) ? tvCandleSeries.priceToCoordinate(z.min_price) : null;
+          const yMax = !isNaN(z.max_price) ? tvCandleSeries.priceToCoordinate(z.max_price) : null;
           let yMid = tvCandleSeries.priceToCoordinate(z.mid_price);
           if (yMid === null) {
-            let y1 = !isNaN(z.min_price) ? tvCandleSeries.priceToCoordinate(z.min_price) : null;
-            let y2 = !isNaN(z.max_price) ? tvCandleSeries.priceToCoordinate(z.max_price) : null;
-            if (y1 !== null && y2 !== null) yMid = (y1 + y2) / 2;
-            else if (y1 !== null) yMid = y1;
-            else if (y2 !== null) yMid = y2;
+            if (yMin !== null && yMax !== null) yMid = (yMin + yMax) / 2;
+            else if (yMin !== null) yMid = yMin;
+            else if (yMax !== null) yMid = yMax;
             else return;
           }
 
           if (yMid < -20 || yMid > height + 20) return;
 
-          // Strict compact "thick line zone" (7px ribbon centered on mid_price, 9px for AI zones)
-          const ribbonHalfH = isAiZone ? 4.5 : 3.5;
-          const topY = yMid - ribbonHalfH;
-          const bottomY = yMid + ribbonHalfH;
+          // Anchor at origin candle timestamp when provided by AI (authentic human order block)
+          let startX = 0;
+          if (isAiZone && z.start_time) {
+            const sx = getXForTime(z.start_time);
+            if (sx !== null && sx >= 0) {
+              startX = Math.min(sx, Math.max(0, chartPlotWidth - 85));
+            }
+          }
+          const zoneW = Math.max(40, chartPlotWidth - startX);
+
+          // Real zone thickness clamped neatly between 8px and 24px so it looks like a human Order Block
+          let topY, bottomY;
+          if (isAiZone && yMin !== null && yMax !== null) {
+            const rawTop = Math.min(yMin, yMax);
+            const rawBot = Math.max(yMin, yMax);
+            const rawH = rawBot - rawTop;
+            const clampedH = Math.max(8, Math.min(24, rawH));
+            topY = yMid - clampedH / 2;
+            bottomY = yMid + clampedH / 2;
+          } else {
+            const ribbonHalfH = isAiZone ? 5.5 : 3.5;
+            topY = yMid - ribbonHalfH;
+            bottomY = yMid + ribbonHalfH;
+          }
 
           ctx.save();
-          // Glow Halo
           if (isAiZone) {
-            ctx.shadowBlur = 8;
-            ctx.shadowColor = isDemand ? 'rgba(56, 189, 248, 0.45)' : 'rgba(192, 132, 252, 0.45)';
-            ctx.fillStyle = isDemand ? 'rgba(30, 58, 138, 0.25)' : 'rgba(88, 28, 135, 0.25)';
+            ctx.shadowBlur = 7;
+            ctx.shadowColor = isDemand ? 'rgba(56, 189, 248, 0.40)' : 'rgba(192, 132, 252, 0.40)';
+            ctx.fillStyle = isDemand ? 'rgba(30, 58, 138, 0.24)' : 'rgba(88, 28, 135, 0.24)';
           } else {
-            ctx.fillStyle = isFlip 
-              ? 'rgba(245, 158, 11, 0.18)'
-              : (isDemand ? 'rgba(16, 185, 129, 0.16)' : 'rgba(239, 68, 68, 0.16)');
+            ctx.fillStyle = isFlip
+              ? 'rgba(245, 158, 11, 0.16)'
+              : (isDemand ? 'rgba(16, 185, 129, 0.14)' : 'rgba(239, 68, 68, 0.14)');
           }
-          ctx.fillRect(0, topY, chartPlotWidth, bottomY - topY);
+          ctx.fillRect(startX, topY, zoneW, bottomY - topY);
 
-          // Solid Core Line
-          if (isAiZone) {
-            ctx.strokeStyle = isDemand ? '#38BDF8' : '#C084FC';
-            ctx.lineWidth = 2.4;
-          } else {
-            ctx.strokeStyle = isFlip 
-              ? '#F59E0B'
-              : (isDemand ? '#10B981' : '#EF4444');
-            ctx.lineWidth = isMajor ? 2.0 : 1.5;
+          // Left origin candle vertical anchor accent bar for human Order Block look
+          if (isAiZone && startX > 0) {
+            ctx.fillStyle = isDemand ? '#38BDF8' : '#C084FC';
+            ctx.fillRect(startX, topY, 3, bottomY - topY);
           }
+
+          // Mid Equilibrium Line
+          ctx.strokeStyle = isAiZone
+            ? (isDemand ? 'rgba(56, 189, 248, 0.70)' : 'rgba(192, 132, 252, 0.70)')
+            : (isFlip ? '#F59E0B' : (isDemand ? '#10B981' : '#EF4444'));
+          ctx.lineWidth = isAiZone ? 1.3 : (isMajor ? 1.8 : 1.3);
+          ctx.setLineDash(isAiZone ? [4, 3] : []);
           ctx.beginPath();
-          ctx.moveTo(0, yMid);
+          ctx.moveTo(startX, yMid);
           ctx.lineTo(chartPlotWidth, yMid);
           ctx.stroke();
 
-          // Outer Bounds
-          if (isAiZone) {
-            ctx.strokeStyle = isDemand ? 'rgba(56, 189, 248, 0.50)' : 'rgba(192, 132, 252, 0.50)';
-          } else {
-            ctx.strokeStyle = isFlip 
-              ? 'rgba(245, 158, 11, 0.45)'
-              : (isDemand ? 'rgba(16, 185, 129, 0.40)' : 'rgba(239, 68, 68, 0.40)');
-          }
-          ctx.lineWidth = 0.75;
-          ctx.setLineDash([3, 3]);
+          // Outer Zone Bounds
+          ctx.strokeStyle = isAiZone
+            ? (isDemand ? 'rgba(56, 189, 248, 0.85)' : 'rgba(192, 132, 252, 0.85)')
+            : (isFlip ? 'rgba(245, 158, 11, 0.45)' : (isDemand ? 'rgba(16, 185, 129, 0.40)' : 'rgba(239, 68, 68, 0.40)'));
+          ctx.lineWidth = isAiZone ? 1.1 : 0.75;
+          ctx.setLineDash(isAiZone ? [] : [3, 3]);
           ctx.beginPath();
-          ctx.moveTo(0, topY);
+          ctx.moveTo(startX, topY);
           ctx.lineTo(chartPlotWidth, topY);
-          ctx.moveTo(0, bottomY);
+          ctx.moveTo(startX, bottomY);
           ctx.lineTo(chartPlotWidth, bottomY);
           ctx.stroke();
           ctx.restore();
 
-          // Compact Badge Pill
+          // Compact Badge Pill anchored cleanly near zone origin (or right-aligned if short)
           const touchesText = z.touches ? `${z.touches}x` : '2x';
           let badgeText = '';
           if (isAiZone) {
-            badgeText = z.label ? `${z.label} [${cSym}${Number(z.mid_price).toFixed(1)}]` : `🧠 [AI ${isDemand ? 'DEMAND' : 'SUPPLY'}] • ${touchesText} [${cSym}${Number(z.mid_price).toFixed(1)}]`;
+            const zName = z.name ? z.name : (isDemand ? 'Origin Demand' : 'Origin Supply');
+            const rangeStr = (!isNaN(z.min_price) && !isNaN(z.max_price))
+              ? `${cSym}${Number(z.min_price).toFixed(1)}-${Number(z.max_price).toFixed(1)}`
+              : `${cSym}${Number(z.mid_price).toFixed(1)}`;
+            badgeText = `🧠 ${isDemand ? 'DEMAND' : 'SUPPLY'}: ${zName} [${rangeStr}]`;
           } else if (isFlip) {
             badgeText = `⚡ S-R FLIP • ${touchesText} [${cSym}${Number(z.mid_price).toFixed(1)}]`;
           } else if (isDemand) {
@@ -3476,18 +3601,17 @@
             badgeText = `🔴 SUPPLY • ${touchesText} [${cSym}${Number(z.mid_price).toFixed(1)}] ${isMajor ? '★' : ''}`;
           }
 
-          ctx.font = isAiZone ? 'bold 9.5px "JetBrains Mono", monospace' : 'bold 9px "JetBrains Mono", monospace';
+          ctx.font = isAiZone ? 'bold 9px "JetBrains Mono", monospace' : 'bold 9px "JetBrains Mono", monospace';
           const textWidth = ctx.measureText(badgeText).width;
-          const badgePaddingX = isAiZone ? 6 : 5;
+          const badgePaddingX = 6;
           const badgeHeight = 15;
-          const badgeY = Math.max(3, Math.min(yMid - 7.5, height - badgeHeight - 3));
-          const badgeX = 14;
+          const badgeY = Math.max(4, Math.min(topY - badgeHeight - 2, height - badgeHeight - 4));
+          const badgeX = Math.max(14, Math.min(startX + 8, chartPlotWidth - textWidth - badgePaddingX * 2 - 10));
 
-          // Pill Background
           if (isAiZone) {
             ctx.fillStyle = isDemand ? 'rgba(15, 23, 42, 0.94)' : 'rgba(59, 7, 100, 0.94)';
           } else {
-            ctx.fillStyle = isFlip 
+            ctx.fillStyle = isFlip
               ? 'rgba(120, 53, 15, 0.90)'
               : (isDemand ? 'rgba(6, 78, 59, 0.90)' : 'rgba(127, 29, 29, 0.90)');
           }
@@ -3499,19 +3623,11 @@
           }
           ctx.fill();
 
-          if (isAiZone) {
-            ctx.strokeStyle = isDemand ? '#38BDF8' : '#C084FC';
-          } else {
-            ctx.strokeStyle = isFlip ? '#F59E0B' : (isDemand ? '#10B981' : '#EF4444');
-          }
-          ctx.lineWidth = isAiZone ? 1.2 : 0.8;
+          ctx.strokeStyle = isAiZone ? (isDemand ? '#38BDF8' : '#C084FC') : (isFlip ? '#F59E0B' : (isDemand ? '#10B981' : '#EF4444'));
+          ctx.lineWidth = isAiZone ? 1.1 : 0.8;
           ctx.stroke();
 
-          if (isAiZone) {
-            ctx.fillStyle = isDemand ? '#BAE6FD' : '#F5D0FE';
-          } else {
-            ctx.fillStyle = isFlip ? '#FDE68A' : (isDemand ? '#A7F3D0' : '#FECACA');
-          }
+          ctx.fillStyle = isAiZone ? (isDemand ? '#BAE6FD' : '#F5D0FE') : (isFlip ? '#FDE68A' : (isDemand ? '#A7F3D0' : '#FECACA'));
           ctx.fillText(badgeText, badgeX + badgePaddingX, badgeY + 11);
         });
       }
@@ -3574,14 +3690,16 @@
               });
             }
 
-            // Trendline Badge Pill
+            // Trendline Badge Pill anchored along 25% of line so right-side candles stay unobstructed
             const touchesStr = resLine.touches ? `${resLine.touches}x` : '2x';
             const rBadge = resLine.label || `📉 RESISTANCE TRENDLINE [${touchesStr}] • ${resLine.status || 'ACTIVE'}`;
             ctx.font = 'bold 9px "JetBrains Mono", monospace';
             const rTw = ctx.measureText(rBadge).width;
             const rBadgeH = 15;
-            const rBadgeX = Math.max(14, Math.min(rx2 - rTw - 14, chartPlotWidth - rTw - 14));
-            const rBadgeY = Math.max(10, Math.min(ry2 - 18, height - 20));
+            const rAnchorX = rx1 + (rx2 - rx1) * 0.25;
+            const rAnchorY = ry1 + (ry2 - ry1) * 0.25;
+            const rBadgeX = Math.max(14, Math.min(rAnchorX, chartPlotWidth - rTw - 24));
+            const rBadgeY = Math.max(10, Math.min(rAnchorY - 20, height - 24));
 
             ctx.fillStyle = isAiTl ? 'rgba(59, 7, 100, 0.94)' : 'rgba(69, 10, 10, 0.90)';
             ctx.fillRect(rBadgeX, rBadgeY, rTw + 12, rBadgeH);
@@ -3646,14 +3764,16 @@
               });
             }
 
-            // Trendline Badge Pill
+            // Trendline Badge Pill anchored along 25% of line
             const touchesStr = suppLine.touches ? `${suppLine.touches}x` : '2x';
             const sBadge = suppLine.label || `📈 SUPPORT TRENDLINE [${touchesStr}] • ${suppLine.status || 'ACTIVE'}`;
             ctx.font = 'bold 9px "JetBrains Mono", monospace';
             const sTw = ctx.measureText(sBadge).width;
             const sBadgeH = 15;
-            const sBadgeX = Math.max(14, Math.min(sx2 - sTw - 14, chartPlotWidth - sTw - 14));
-            const sBadgeY = Math.max(10, Math.min(sy2 + 6, height - 20));
+            const sAnchorX = sx1 + (sx2 - sx1) * 0.25;
+            const sAnchorY = sy1 + (sy2 - sy1) * 0.25;
+            const sBadgeX = Math.max(14, Math.min(sAnchorX, chartPlotWidth - sTw - 24));
+            const sBadgeY = Math.max(10, Math.min(sAnchorY + 8, height - 24));
 
             ctx.fillStyle = isAiSuppTl ? 'rgba(15, 23, 42, 0.94)' : 'rgba(6, 78, 59, 0.90)';
             ctx.fillRect(sBadgeX, sBadgeY, sTw + 12, sBadgeH);
@@ -3721,16 +3841,15 @@
             ctx.lineWidth = 1.2;
             ctx.stroke();
 
-            // Trajectory Label Pill
+            // Compact Trajectory Waypoint Pill (staggered vertically to prevent overlap)
             const stepNum = wp.step || (idx + 1);
-            const wpText = `Step ${stepNum}: ${wp.label || 'Waypoint'} [${cSym}${Number(wp.price).toFixed(1)}]`;
+            const wpText = `${stepNum}. ${wp.label || 'Target'} [${cSym}${Number(wp.price).toFixed(1)}]`;
             ctx.font = 'bold 8.5px "JetBrains Mono", monospace';
             const wpTw = ctx.measureText(wpText).width;
             const wpBadgeH = 15;
             const wpX = Math.max(10, Math.min(wp.x - (wpTw / 2), chartPlotWidth - wpTw - 14));
-            const wpY = (idx % 2 === 0) 
-              ? Math.max(12, wp.y - 22) 
-              : Math.min(height - 24, wp.y + 10);
+            const rawY = (idx % 2 === 0) ? (wp.y - 22 - (idx === 0 ? 14 : 0)) : (wp.y + 10);
+            const wpY = Math.max(12, Math.min(height - 26, rawY));
 
             ctx.fillStyle = 'rgba(30, 10, 60, 0.94)';
             ctx.fillRect(wpX - 4, wpY, wpTw + 12, wpBadgeH);
@@ -3980,7 +4099,7 @@
         }
       }
 
-      // 3. Fair Value Gaps (FVG) Imbalance Overlay
+      // 3. Fair Value Gaps (FVG) Imbalance Overlay (Anchored from Origin Candle, NOT full-year stripe)
       const fvgs = (currentData && currentData.fvgs && currentData.fvgs.length > 0)
         ? currentData.fvgs
         : (currentConfluence && currentConfluence.fvgs ? currentConfluence.fvgs : []);
@@ -3997,42 +4116,47 @@
           const boxH = Math.max(8, Math.abs(yBottom - yTop));
           if (boxTop + boxH < -20 || boxTop > height + 20) return;
 
-          const isBull = (f.type === 'BULLISH');
-          // Shaded box: Cyan for Bullish FVG, Orange for Bearish FVG
-          ctx.fillStyle = isBull ? 'rgba(6, 182, 212, 0.12)' : 'rgba(249, 115, 22, 0.12)';
-          ctx.fillRect(0, boxTop, chartPlotWidth, boxH);
+          let fvgStartX = 0;
+          const rawFvgTs = f.start_time || f.timestamp;
+          if (rawFvgTs) {
+            const fx = getXForTime(rawFvgTs);
+            if (fx !== null && fx >= 0) {
+              fvgStartX = Math.min(fx, Math.max(0, chartPlotWidth - 85));
+            }
+          }
+          const fvgW = Math.max(40, chartPlotWidth - fvgStartX);
 
-          // Dashed Boundaries
+          const isBull = (f.type === 'BULLISH');
+          ctx.fillStyle = isBull ? 'rgba(6, 182, 212, 0.14)' : 'rgba(249, 115, 22, 0.14)';
+          ctx.fillRect(fvgStartX, boxTop, fvgW, boxH);
+
           ctx.save();
-          ctx.strokeStyle = isBull ? 'rgba(6, 182, 212, 0.70)' : 'rgba(249, 115, 22, 0.70)';
+          ctx.strokeStyle = isBull ? 'rgba(6, 182, 212, 0.75)' : 'rgba(249, 115, 22, 0.75)';
           ctx.lineWidth = 1;
           ctx.setLineDash([4, 3]);
-          ctx.strokeRect(0, boxTop, chartPlotWidth, boxH);
+          ctx.strokeRect(fvgStartX, boxTop, fvgW, boxH);
 
-          // 50% Consequent Encroachment (CE) Line
           if (yMid !== null && yMid >= boxTop && yMid <= boxTop + boxH) {
             ctx.strokeStyle = isBull ? 'rgba(6, 182, 212, 0.90)' : 'rgba(249, 115, 22, 0.90)';
             ctx.setLineDash([2, 2]);
             ctx.beginPath();
-            ctx.moveTo(0, yMid);
+            ctx.moveTo(fvgStartX, yMid);
             ctx.lineTo(chartPlotWidth, yMid);
             ctx.stroke();
           }
           ctx.restore();
 
-          // FVG Label Pill
-          const isAiFvg = !!(f.is_ai_fvg);
-          const fvgLabel = f.label || (isBull 
-            ? `🧬 BULL FVG • CE: ${cSym}${Number(f.mid_ce || (f.top+f.bottom)/2).toFixed(1)} [${cSym}${Number(f.bottom).toFixed(1)} - ${cSym}${Number(f.top).toFixed(1)}]`
-            : `🧬 BEAR FVG • CE: ${cSym}${Number(f.mid_ce || (f.top+f.bottom)/2).toFixed(1)} [${cSym}${Number(f.bottom).toFixed(1)} - ${cSym}${Number(f.top).toFixed(1)}]`);
+          const fvgLabel = f.label || (isBull
+            ? `🧬 BULL FVG [${cSym}${Number(f.bottom).toFixed(1)} - ${cSym}${Number(f.top).toFixed(1)}]`
+            : `🧬 BEAR FVG [${cSym}${Number(f.bottom).toFixed(1)} - ${cSym}${Number(f.top).toFixed(1)}]`);
 
           ctx.font = 'bold 9px "JetBrains Mono", monospace';
           const fvgTw = ctx.measureText(fvgLabel).width;
           const fvgBadgeH = 15;
-          const fvgBadgeY = Math.max(boxTop + 2, Math.min(boxTop + (boxH - fvgBadgeH)/2, height - fvgBadgeH - 4));
-          const fvgBadgeX = Math.min(chartPlotWidth - fvgTw - 20, 220 + (idx * 15));
+          const fvgBadgeY = Math.max(boxTop + 2, Math.min(boxTop + (boxH - fvgBadgeH) / 2, height - fvgBadgeH - 4));
+          const fvgBadgeX = Math.max(14, Math.min(fvgStartX + 8, chartPlotWidth - fvgTw - 20));
 
-          ctx.fillStyle = isBull ? 'rgba(8, 51, 68, 0.90)' : 'rgba(67, 20, 7, 0.90)';
+          ctx.fillStyle = isBull ? 'rgba(8, 51, 68, 0.92)' : 'rgba(67, 20, 7, 0.92)';
           ctx.fillRect(fvgBadgeX, fvgBadgeY, fvgTw + 12, fvgBadgeH);
           ctx.strokeStyle = isBull ? '#06B6D4' : '#F97316';
           ctx.strokeRect(fvgBadgeX, fvgBadgeY, fvgTw + 12, fvgBadgeH);
@@ -4041,7 +4165,7 @@
         });
       }
 
-      // 4. Fibonacci Golden Pocket (0.618 - 0.786) & OTE (0.705) Overlay
+      // 4. Fibonacci Golden Pocket (Anchored from AI Impulse Origin Swing -> Forward)
       const fib = (currentData && currentData.fib_golden_pocket && currentData.fib_golden_pocket.active)
         ? currentData.fib_golden_pocket
         : (currentConfluence && currentConfluence.fib_golden_pocket && currentConfluence.fib_golden_pocket.active ? currentConfluence.fib_golden_pocket : null);
@@ -4055,41 +4179,64 @@
           const gpTop = Math.min(yFibTop, yFibBottom);
           const gpH = Math.max(10, Math.abs(yFibBottom - yFibTop));
 
-          if (gpTop + gpH >= -20 && gpTop <= height + 20) {
-            // Shaded Golden Pocket Zone
-            ctx.fillStyle = 'rgba(245, 158, 11, 0.12)';
-            ctx.fillRect(0, gpTop, chartPlotWidth, gpH);
+          let fibStartX = 0;
+          if (fib.swing_start_time) {
+            const fsx = getXForTime(fib.swing_start_time);
+            if (fsx !== null && fsx >= 0) {
+              fibStartX = Math.min(fsx, Math.max(0, chartPlotWidth - 95));
+            }
+          }
+          const fibEndX = fib.swing_end_time ? (getXForTime(fib.swing_end_time) || chartPlotWidth) : chartPlotWidth;
+          const fibW = Math.max(50, chartPlotWidth - fibStartX);
 
-            // Dashed boundaries
+          if (gpTop + gpH >= -20 && gpTop <= height + 20) {
+            // Draw TradingView-style diagonal swing measurement leg connecting swing_high & swing_low
+            if (fib.swing_high && fib.swing_low) {
+              const ySwHi = tvCandleSeries.priceToCoordinate(fib.swing_high);
+              const ySwLo = tvCandleSeries.priceToCoordinate(fib.swing_low);
+              if (ySwHi !== null && ySwLo !== null && fibEndX > fibStartX) {
+                ctx.save();
+                ctx.strokeStyle = 'rgba(251, 191, 36, 0.55)';
+                ctx.lineWidth = 1.2;
+                ctx.setLineDash([4, 4]);
+                ctx.beginPath();
+                ctx.moveTo(fibStartX, ySwHi);
+                ctx.lineTo(fibEndX, ySwLo);
+                ctx.stroke();
+                ctx.restore();
+              }
+            }
+
+            // Shaded Golden Pocket Zone (from fibStartX forward)
+            ctx.fillStyle = 'rgba(245, 158, 11, 0.13)';
+            ctx.fillRect(fibStartX, gpTop, fibW, gpH);
+
             ctx.save();
-            ctx.strokeStyle = 'rgba(245, 158, 11, 0.75)';
+            ctx.strokeStyle = 'rgba(245, 158, 11, 0.80)';
             ctx.lineWidth = 1.2;
             ctx.setLineDash([5, 4]);
-            ctx.strokeRect(0, gpTop, chartPlotWidth, gpH);
+            ctx.strokeRect(fibStartX, gpTop, fibW, gpH);
 
-            // Optimal Trade Entry (OTE 0.705) dashed centerline
             if (yFibOte !== null && yFibOte >= gpTop && yFibOte <= gpTop + gpH) {
               ctx.strokeStyle = 'rgba(234, 179, 8, 0.95)';
               ctx.setLineDash([3, 2]);
               ctx.beginPath();
-              ctx.moveTo(0, yFibOte);
+              ctx.moveTo(fibStartX, yFibOte);
               ctx.lineTo(chartPlotWidth, yFibOte);
               ctx.stroke();
             }
             ctx.restore();
 
-            // Golden Pocket Badge
-            const isAiFib = !!(fib.is_ai_fib);
             const fibBadge = fib.label
               ? `${fib.label} [${cSym}${Number(fib.golden_pocket_bottom).toFixed(1)} - ${cSym}${Number(fib.golden_pocket_top).toFixed(1)}] • OTE: ${cSym}${Number(fib.fib_705 || ((fib.golden_pocket_bottom+fib.golden_pocket_top)/2)).toFixed(1)}`
-              : `🎯 FIB GOLDEN POCKET (0.618-0.786) • OTE: ${cSym}${Number(fib.fib_705).toFixed(1)} [${cSym}${Number(fib.golden_pocket_bottom).toFixed(1)} - ${cSym}${Number(fib.golden_pocket_top).toFixed(1)}]`;
+              : `🎯 FIB GOLDEN POCKET (0.618-0.786) • OTE: ${cSym}${Number(fib.fib_705).toFixed(1)}`;
             ctx.font = 'bold 9px "JetBrains Mono", monospace';
             const fibTw = ctx.measureText(fibBadge).width;
             const fibBadgeH = 15;
-            const fibBadgeY = Math.max(gpTop + 2, Math.min(gpTop + (gpH - fibBadgeH)/2, height - fibBadgeH - 4));
-            const fibBadgeX = Math.max(20, chartPlotWidth - fibTw - 280);
+            const fibBadgeY = Math.max(gpTop + 2, Math.min(gpTop + (gpH - fibBadgeH) / 2, height - fibBadgeH - 4));
+            const fibBadgeX = Math.max(14, Math.min(fibStartX + 10, chartPlotWidth - fibTw - 20));
 
-            ctx.fillStyle = 'rgba(69, 26, 3, 0.90)';
+            ctx.fillStyle = 'rgba(69, 26, 3, 0.92)';
             ctx.fillRect(fibBadgeX, fibBadgeY, fibTw + 12, fibBadgeH);
             ctx.strokeStyle = '#F59E0B';
             ctx.strokeRect(fibBadgeX, fibBadgeY, fibTw + 12, fibBadgeH);
@@ -4099,7 +4246,54 @@
         }
       }
 
-      // 5. Institutional Risk/Reward Visual Zone Overlay (TradingView Position tool style)
+      // 4b. AI Patience Watch Zone (Waiting for Retest + Candle Confirmation)
+      const waitPlan = (currentData && currentData.wait_retest_plan)
+        ? currentData.wait_retest_plan
+        : (currentData && currentData.ai_chart_analysis ? currentData.ai_chart_analysis.wait_retest_plan : null);
+      const entryStatus = (currentData && currentData.entry_status)
+        ? currentData.entry_status
+        : (currentData && currentData.ai_chart_analysis ? currentData.ai_chart_analysis.entry_status : 'WAIT_FOR_RETEST_AND_CANDLE');
+
+      if (showAiBrain && waitPlan && waitPlan.waiting_for_retest && !isNaN(waitPlan.watch_zone_min) && !isNaN(waitPlan.watch_zone_max)) {
+        const yW1 = tvCandleSeries.priceToCoordinate(waitPlan.watch_zone_min);
+        const yW2 = tvCandleSeries.priceToCoordinate(waitPlan.watch_zone_max);
+        if (yW1 !== null && yW2 !== null) {
+          const wTop = Math.min(yW1, yW2);
+          const wH = Math.max(14, Math.abs(yW2 - yW1));
+          const wx1 = waitPlan.watch_start_time ? (getXForTime(waitPlan.watch_start_time) || (chartPlotWidth - 130)) : (chartPlotWidth - 130);
+          const wx2 = waitPlan.watch_end_time ? Math.min(chartPlotWidth - 4, getXForTime(waitPlan.watch_end_time) || (chartPlotWidth - 4)) : (chartPlotWidth - 4);
+          const wBoxX = Math.max(20, Math.min(wx1, chartPlotWidth - 110));
+          const wBoxW = Math.max(90, wx2 - wBoxX);
+
+          ctx.save();
+          ctx.fillStyle = 'rgba(245, 158, 11, 0.16)';
+          ctx.fillRect(wBoxX, wTop, wBoxW, wH);
+          ctx.strokeStyle = '#FBBF24';
+          ctx.lineWidth = 1.6;
+          ctx.setLineDash([4, 3]);
+          ctx.strokeRect(wBoxX, wTop, wBoxW, wH);
+
+          const wLbl = `⏳ WAIT RETEST [${cSym}${Number(waitPlan.watch_zone_min).toFixed(1)}-${Number(waitPlan.watch_zone_max).toFixed(1)}] + CANDLE`;
+          ctx.font = 'bold 8.5px "JetBrains Mono", monospace';
+          const wTw = ctx.measureText(wLbl).width;
+          const bW = wTw + 12;
+          const bH = 16;
+          const bX = Math.max(10, Math.min(wBoxX + wBoxW - bW, chartPlotWidth - bW - 6));
+          const bY = Math.max(4, wTop - bH - 3);
+
+          ctx.setLineDash([]);
+          ctx.fillStyle = 'rgba(69, 26, 3, 0.95)';
+          ctx.fillRect(bX, bY, bW, bH);
+          ctx.strokeStyle = '#FBBF24';
+          ctx.lineWidth = 1.1;
+          ctx.strokeRect(bX, bY, bW, bH);
+          ctx.fillStyle = '#FEF3C7';
+          ctx.fillText(wLbl, bX + 6, bY + 11.5);
+          ctx.restore();
+        }
+      }
+
+      // 5. Institutional Risk/Reward Visual Zone Overlay (Gated cleanly when waiting for retest)
       if (showChartPriceLines && currentConfluence && currentConfluence.execution_plan) {
         const ep = currentConfluence.execution_plan;
         if (ep.entry_price > 0 && ep.stop_loss > 0 && ep.target_1 > 0) {
@@ -4108,44 +4302,46 @@
           const yTP1 = tvCandleSeries.priceToCoordinate(ep.target_1);
 
           if (yEntry !== null && ySL !== null && yTP1 !== null) {
-            const isLong = ep.direction === 'LONG';
-            const boxX = Math.max(10, chartPlotWidth * 0.72);
+            const isWaitMode = (entryStatus !== 'CONFIRMED_TRIGGER');
+            const boxX = Math.max(10, chartPlotWidth * 0.74);
             const boxW = Math.max(70, chartPlotWidth - boxX - 10);
 
-            // Risk Box (Entry to SL)
+            // Risk Box (Planned Entry to SL)
             const riskTop = Math.min(yEntry, ySL);
             const riskH = Math.max(3, Math.abs(yEntry - ySL));
             ctx.save();
-            ctx.fillStyle = 'rgba(239, 68, 68, 0.08)';
+            ctx.fillStyle = isWaitMode ? 'rgba(239, 68, 68, 0.04)' : 'rgba(239, 68, 68, 0.08)';
             ctx.fillRect(boxX, riskTop, boxW, riskH);
-            ctx.strokeStyle = 'rgba(239, 68, 68, 0.35)';
+            ctx.strokeStyle = isWaitMode ? 'rgba(239, 68, 68, 0.22)' : 'rgba(239, 68, 68, 0.38)';
             ctx.lineWidth = 1;
             ctx.setLineDash([3, 3]);
             ctx.strokeRect(boxX, riskTop, boxW, riskH);
 
-            // Reward Box (Entry to TP1)
+            // Reward Box (Planned Entry to TP1)
             const rewardTop = Math.min(yEntry, yTP1);
             const rewardH = Math.max(3, Math.abs(yEntry - yTP1));
-            ctx.fillStyle = 'rgba(16, 185, 129, 0.08)';
+            ctx.fillStyle = isWaitMode ? 'rgba(16, 185, 129, 0.04)' : 'rgba(16, 185, 129, 0.08)';
             ctx.fillRect(boxX, rewardTop, boxW, rewardH);
-            ctx.strokeStyle = 'rgba(16, 185, 129, 0.35)';
+            ctx.strokeStyle = isWaitMode ? 'rgba(16, 185, 129, 0.22)' : 'rgba(16, 185, 129, 0.38)';
             ctx.lineWidth = 1;
             ctx.setLineDash([3, 3]);
             ctx.strokeRect(boxX, rewardTop, boxW, rewardH);
 
-            // Position Tool Summary Badge
-            const badgeW = 100;
+            const rrLbl = isWaitMode
+              ? `⏳ PLANNED R:R ${ep.risk_reward_ratio || ep.blended_rr || '1:2.8'}`
+              : `R:R ${ep.risk_reward_ratio || ep.blended_rr || '1:2.8'} • 50% ➔ BE`;
+            ctx.font = 'bold 9px "JetBrains Mono", monospace';
+            const badgeW = Math.max(105, ctx.measureText(rrLbl).width + 10);
             const badgeH = 15;
             const badgeY = Math.max(4, yEntry - 8);
             const badgeX = boxX + 4;
-            ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+            ctx.fillStyle = isWaitMode ? 'rgba(69, 26, 3, 0.90)' : 'rgba(15, 23, 42, 0.88)';
             ctx.fillRect(badgeX, badgeY, badgeW, badgeH);
-            ctx.strokeStyle = '#3B82F6';
+            ctx.strokeStyle = isWaitMode ? '#F59E0B' : '#3B82F6';
             ctx.setLineDash([]);
             ctx.strokeRect(badgeX, badgeY, badgeW, badgeH);
-            ctx.font = 'bold 9px "JetBrains Mono", monospace';
-            ctx.fillStyle = '#60A5FA';
-            ctx.fillText(`R:R ${ep.blended_rr || '1:2.8'} • 50% ➔ BE`, badgeX + 4, badgeY + 11);
+            ctx.fillStyle = isWaitMode ? '#FDE68A' : '#60A5FA';
+            ctx.fillText(rrLbl, badgeX + 5, badgeY + 11);
             ctx.restore();
           }
         }
@@ -4169,40 +4365,42 @@
 
       const ep = conf.execution_plan;
       const cSym = (currentData && currentData.currency_symbol) ? currentData.currency_symbol : '₹';
+      const entryStatus = (currentData && currentData.entry_status) || ep.entry_status || 'WAIT_FOR_RETEST_AND_CANDLE';
+      const isWaitMode = (entryStatus !== 'CONFIRMED_TRIGGER');
 
-      // 1. ENTRY (Vertical axis text: ENTRY)
+      // 1. ENTRY / WAIT RETEST
       if (ep.entry_price > 0) {
         tvEntryLine = tvCandleSeries.createPriceLine({
           price: ep.entry_price,
-          color: '#3B82F6',
-          lineWidth: 2,
+          color: isWaitMode ? '#F59E0B' : '#3B82F6',
+          lineWidth: isWaitMode ? 1.5 : 2,
           lineStyle: LightweightCharts.LineStyle.Dashed,
           axisLabelVisible: true,
-          title: 'ENTRY'
+          title: isWaitMode ? 'WAIT RETEST' : 'ENTRY'
         });
       }
 
-      // 2. STOP LOSS (Vertical axis text: SL)
+      // 2. STOP LOSS
       if (ep.stop_loss > 0) {
         tvStopLossLine = tvCandleSeries.createPriceLine({
           price: ep.stop_loss,
           color: '#EF4444',
-          lineWidth: 2,
+          lineWidth: isWaitMode ? 1.5 : 2,
           lineStyle: LightweightCharts.LineStyle.Dashed,
           axisLabelVisible: true,
-          title: 'SL'
+          title: isWaitMode ? 'PLAN SL' : 'SL'
         });
       }
 
-      // 3. TARGET 1 / TAKE PROFIT (Vertical axis text: TP1)
+      // 3. TARGET 1 / TAKE PROFIT
       if (ep.target_1 > 0) {
         tvTarget1Line = tvCandleSeries.createPriceLine({
           price: ep.target_1,
           color: '#10B981',
-          lineWidth: 2,
+          lineWidth: isWaitMode ? 1.5 : 2,
           lineStyle: LightweightCharts.LineStyle.Dashed,
           axisLabelVisible: true,
-          title: 'TP1'
+          title: isWaitMode ? 'PLAN TP1' : 'TP1'
         });
       }
 
@@ -5246,13 +5444,16 @@
         if (tvCandleSeries) tvCandleSeries.setData(sortedCandles);
         if (tvVolumeSeries) tvVolumeSeries.setData(volumeData);
 
-        // Feed Indicators (EMA 20, 50, 200 Ribbon & Anchored VWAP)
-        if (tvEma20Series) tvEma20Series.setData(showEmas ? (data.ema_20 || []) : []);
-        if (tvEma50Series) tvEma50Series.setData(showEmas ? (data.ema_50 || []) : []);
-        if (tvEma200Series) tvEma200Series.setData(showEmas ? (data.ema_200 || []) : []);
-        if (tvVwapSeries) tvVwapSeries.setData(showVwap ? (data.vwap || []) : []);
+        // Apply AI Brain indicator directives (automatically hides EMAs, VWAP, or noisy script pivots when AI suppresses them)
+        applyAiIndicatorDirectives(data);
 
-        // Feed Candle Signal & Pattern Markers
+        // Always populate underlying series data and control visibility cleanly
+        if (tvEma20Series) { tvEma20Series.setData(data.ema_20 || []); tvEma20Series.applyOptions({ visible: showEmas }); }
+        if (tvEma50Series) { tvEma50Series.setData(data.ema_50 || []); tvEma50Series.applyOptions({ visible: showEmas }); }
+        if (tvEma200Series) { tvEma200Series.setData(data.ema_200 || []); tvEma200Series.applyOptions({ visible: showEmas }); }
+        if (tvVwapSeries) { tvVwapSeries.setData(data.vwap || []); tvVwapSeries.applyOptions({ visible: showVwap }); }
+
+        // Feed Candle Signal & Pattern Markers (suppressed unless AI confirms trigger)
         if (tvCandleSeries) {
           tvCandleSeries.setMarkers(showSignals ? (data.markers || []) : []);
         }

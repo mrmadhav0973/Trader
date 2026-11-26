@@ -55,17 +55,16 @@ PRESET_SYMBOLS = [
 
 
 def prewarm_cache():
-    """Background worker to pre-warm top symbols and chart analysis."""
+    """Background worker to pre-warm default landing symbol & OHLCV feeds without burning extra Groq RPM."""
     print("[AlphaEdge] Pre-warming cache for default symbols...")
-    for sym in ["TATAPOWER.NS", "BTC-USD"]:
-        try:
-            get_analysis(sym, timeframe="1d", capital=5000.0, risk_pct=0.02)
-            print(f"[AlphaEdge] {sym} analysis pre-warmed successfully!")
-        except Exception as e:
-            print(f"Pre-warm analysis note for {sym}: {e}")
+    try:
+        get_analysis("TATAPOWER.NS", timeframe="1d", capital=5000.0, risk_pct=0.02)
+        print("[AlphaEdge] TATAPOWER.NS analysis pre-warmed successfully!")
+    except Exception as e:
+        print(f"Pre-warm analysis note for TATAPOWER.NS: {e}")
 
     for sym in PRESET_SYMBOLS:
-        if sym in ["TATAPOWER.NS", "BTC-USD"]:
+        if sym == "TATAPOWER.NS":
             continue
         try:
             fetch_ohlcv(sym, timeframe="1d")
@@ -454,41 +453,7 @@ def get_analysis(
         timeframe=timeframe
     )
 
-    # Build TradingView Candlestick Chart Signal Markers
-    markers = []
-    if candles:
-        last_c = candles[-1]
-        act = confluence.get("action", "")
-        if "BUY" in act or "LONG" in act:
-            markers.append({
-                "time": last_c["time"],
-                "position": "belowBar",
-                "color": "#10B981",
-                "shape": "arrowUp",
-                "text": "BUY"
-            })
-        elif "SELL" in act or "SHORT" in act:
-            markers.append({
-                "time": last_c["time"],
-                "position": "aboveBar",
-                "color": "#EF4444",
-                "shape": "arrowDown",
-                "text": "SELL"
-            })
-
-        # Candlestick anatomy pattern label marker
-        c_name = confluence.get("candlestick_and_vsa", {}).get("candle_name", "")
-        if c_name and "Normal" not in c_name and "Neutral" not in c_name and len(c_name) > 2:
-            clean_cname = c_name.split("(")[0].strip()[:14]
-            markers.append({
-                "time": last_c["time"],
-                "position": "aboveBar" if "SELL" in act else "belowBar",
-                "color": "#3B82F6",
-                "shape": "circle",
-                "text": clean_cname
-            })
-
-    # Execute AI Chart Brain to directly analyze candlestick sequences and dictate chart elements
+    # Execute AI Chart Brain FIRST so it dictates markers, patience status, and visual elements
     ai_chart = analyze_chart_with_ai(
         symbol=resolved_sym,
         timeframe=timeframe,
@@ -498,7 +463,35 @@ def get_analysis(
         force_refresh=False
     )
 
-    # Curate AI Zones: The AI Brain decides the true institutional supply and demand zones
+    entry_status = ai_chart.get("entry_status", "WAIT_FOR_RETEST_AND_CANDLE")
+    ind_dir = ai_chart.get("indicator_directives", {})
+    wait_plan = ai_chart.get("wait_retest_plan", {})
+    focus_regions = ai_chart.get("chart_focus_regions", {})
+
+    # Build Candlestick Markers strictly according to AI confirmation status (never spam scripted arrows during WAIT)
+    markers = []
+    if candles and ind_dir.get("show_candle_markers", False):
+        last_c = candles[-1]
+        act = ai_chart.get("action", confluence.get("action", ""))
+        if entry_status == "CONFIRMED_TRIGGER":
+            if "BUY" in act or "LONG" in act:
+                markers.append({
+                    "time": last_c["time"],
+                    "position": "belowBar",
+                    "color": "#10B981",
+                    "shape": "arrowUp",
+                    "text": "AI CONFIRMED BUY"
+                })
+            elif "SELL" in act or "SHORT" in act:
+                markers.append({
+                    "time": last_c["time"],
+                    "position": "aboveBar",
+                    "color": "#EF4444",
+                    "shape": "arrowDown",
+                    "text": "AI CONFIRMED SELL"
+                })
+
+    # Curate AI Zones: Localized from origin candle forward (never full-year bot stripes)
     ai_zones = ai_chart.get("ai_zones", [])
     combined_zones = []
     if ai_zones:
@@ -537,11 +530,13 @@ def get_analysis(
     else:
         chart_trendlines = dict(confluence.get("trendlines", {}))
 
-    # Curate Fibonacci Retracement from AI Brain
+    # Curate Fibonacci Retracement from AI Brain (with swing anchor timestamps!)
     ai_fib = ai_chart.get("ai_fibonacci", {})
     if ai_fib and ai_fib.get("active"):
         chart_fib = {
             "active": True,
+            "swing_start_time": ai_fib.get("swing_start_time"),
+            "swing_end_time": ai_fib.get("swing_end_time"),
             "swing_high": ai_fib.get("impulse_high"),
             "swing_low": ai_fib.get("impulse_low"),
             "golden_pocket_top": ai_fib.get("golden_pocket_max", ai_fib.get("golden_pocket_min", 0) * 1.01),
@@ -556,11 +551,12 @@ def get_analysis(
     else:
         chart_fib = confluence.get("fib_golden_pocket", {})
 
-    # Curate Fair Value Gaps (FVGs) from AI Brain
+    # Curate Fair Value Gaps (FVGs) from AI Brain (anchored at start_time!)
     ai_fvg = ai_chart.get("ai_fvg", {})
     if ai_fvg and ai_fvg.get("active"):
         chart_fvgs = [{
             "type": ai_fvg.get("type", "BEARISH"),
+            "start_time": ai_fvg.get("start_time"),
             "top": ai_fvg.get("top"),
             "bottom": ai_fvg.get("bottom"),
             "mid_ce": ai_fvg.get("mid_ce", (ai_fvg.get("top", 0) + ai_fvg.get("bottom", 0)) / 2.0),
@@ -578,8 +574,8 @@ def get_analysis(
     if ai_chan and ai_chan.get("active"):
         up_p = ai_chan.get("upper_price", curr_price * 1.03)
         low_p = ai_chan.get("lower_price", curr_price * 0.97)
-        t_start = candles[-22]["time"] if len(candles) >= 22 else (candles[0]["time"] if candles else int(time.time() - 86400 * 20))
-        t_end = candles[-1]["time"] if candles else int(time.time())
+        t_start = ai_chan.get("start_time") or (candles[-22]["time"] if len(candles) >= 22 else (candles[0]["time"] if candles else int(time.time() - 86400 * 20)))
+        t_end = ai_chan.get("end_time") or (candles[-1]["time"] if candles else int(time.time()))
         chart_channel = {
             "active": True,
             "channel_type": f"🧠 [AI] {ai_chan.get('channel_type', 'DESCENDING')} CHANNEL",
@@ -596,17 +592,22 @@ def get_analysis(
     else:
         chart_channel = confluence.get("parallel_channel", {})
 
-    # Clean up Market Structure noise: keep only the most recent 3 breaks & 8 pivots
+    # Market Structure pivots: if AI suppresses scripted pivots/CHoCH bot clutter, clear them out!
     ms_raw = confluence.get("market_structure", {})
     clean_ms = dict(ms_raw)
-    if "structure_breaks" in clean_ms and clean_ms["structure_breaks"]:
-        clean_ms["structure_breaks"] = clean_ms["structure_breaks"][-3:]
-    if "labeled_pivots" in clean_ms and clean_ms["labeled_pivots"]:
-        clean_ms["labeled_pivots"] = clean_ms["labeled_pivots"][-8:]
+    if not ind_dir.get("show_structure_pivots", False):
+        clean_ms["structure_breaks"] = []
+        clean_ms["labeled_pivots"] = []
+    else:
+        if "structure_breaks" in clean_ms and clean_ms["structure_breaks"]:
+            clean_ms["structure_breaks"] = clean_ms["structure_breaks"][-2:]
+        if "labeled_pivots" in clean_ms and clean_ms["labeled_pivots"]:
+            clean_ms["labeled_pivots"] = clean_ms["labeled_pivots"][-6:]
 
-    # Synchronize Confluence Action, Score & Execution Plan with AI Brain
+    # Synchronize Confluence Action, Score, Patience Rule & Execution Plan with AI Brain
     if ai_chart.get("action"):
         confluence["action"] = ai_chart["action"]
+    confluence["entry_status"] = entry_status
     if ai_chart.get("confluence_score"):
         confluence["accuracy_score"] = int(ai_chart["confluence_score"])
     if ai_chart.get("setup_title"):
@@ -614,9 +615,15 @@ def get_analysis(
         if confluence.get("market_structure"):
             confluence["market_structure"]["phase"] = ai_chart.get("regime", confluence["market_structure"].get("phase"))
 
+    if wait_plan and wait_plan.get("waiting_for_retest"):
+        req_candle = wait_plan.get("required_candle_confirmation", "Wait for retest & confirmation candle")
+        patience_why = wait_plan.get("patience_rationale", "")
+        confluence["discipline_rule"] = f"⏳ HUMAN PATIENCE PROTOCOL ({entry_status}): {req_candle} ({patience_why})"
+
     ai_exec = ai_chart.get("execution", {})
     if ai_exec and "execution_plan" in confluence:
         ep = confluence["execution_plan"]
+        ep["entry_status"] = entry_status
         if ai_exec.get("entry_price"):
             ep["entry_price"] = float(ai_exec["entry_price"])
         if ai_exec.get("entry_type"):
@@ -653,6 +660,10 @@ def get_analysis(
         "projected_path": ai_chart.get("projected_path", []),
         "ai_chart_analysis": ai_chart,
         "ai_candle_annotations": ai_chart.get("ai_candle_annotations", []),
+        "chart_focus_regions": focus_regions,
+        "wait_retest_plan": wait_plan,
+        "indicator_directives": ind_dir,
+        "entry_status": entry_status,
         "selected_elements_rationale": ai_chart.get("selected_elements_rationale", ""),
         "suppressed_elements": ai_chart.get("suppressed_elements", []),
         "market_structure": clean_ms,
